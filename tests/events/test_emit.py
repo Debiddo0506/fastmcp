@@ -10,7 +10,7 @@ import anyio
 import pytest
 from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel, model_serializer
 
 from fastmcp import Client, FastMCP
 from fastmcp_events import (
@@ -361,3 +361,70 @@ async def test_an_inherited_for_subscription_is_the_hook():
         (listed,) = await list_events(c)
     assert listed.input_schema is not None
     assert set(listed.input_schema["properties"]) == {"redact"}
+
+
+async def test_emit_rejects_non_object_root_model_before_storing():
+    server = FastMCP("Events")
+    events = EventsExtension()
+    server.add_extension(events)
+
+    @events.event("batch.ready")
+    class Batch(RootModel[list[int]]):
+        pass
+
+    async with client(server) as c:
+        start = await poll_events_mcp(c, "batch.ready")
+        with pytest.raises(ValueError, match="JSON object"):
+            await events.emit(Batch([1, 2]), event_id="bad")
+        replay = await poll_events_mcp(c, "batch.ready", cursor=start.cursor)
+
+    assert replay.events == []
+
+
+async def test_emit_rejects_custom_serializer_scalar_and_keeps_replay_healthy():
+    server = FastMCP("Events")
+    events = EventsExtension()
+    server.add_extension(events)
+
+    @events.event("status.changed")
+    class ConditionalStatus(BaseModel):
+        status: str
+        as_object: bool = True
+
+        @model_serializer
+        def _serialize(self) -> Any:
+            if not self.as_object:
+                return self.status
+            return {"status": self.status}
+
+    async with client(server) as c:
+        start = await poll_events_mcp(c, "status.changed")
+        with pytest.raises(ValueError, match="JSON object"):
+            await events.emit(
+                ConditionalStatus(status="broken", as_object=False), event_id="s-bad"
+            )
+        await events.emit(
+            ConditionalStatus(status="healthy", as_object=True), event_id="s-ok"
+        )
+        replay = await poll_events_mcp(c, "status.changed", cursor=start.cursor)
+
+    assert [e.event_id for e in replay.events] == ["s-ok"]
+    assert replay.events[0].data == {"status": "healthy"}
+
+
+async def test_emit_accepts_object_root_model():
+    server = FastMCP("Events")
+    events = EventsExtension()
+    server.add_extension(events)
+
+    @events.event("counts.updated")
+    class Counts(RootModel[dict[str, int]]):
+        pass
+
+    async with client(server) as c:
+        start = await poll_events_mcp(c, "counts.updated")
+        await events.emit(Counts({"ok": 3}), event_id="c1")
+        replay = await poll_events_mcp(c, "counts.updated", cursor=start.cursor)
+
+    assert [e.event_id for e in replay.events] == ["c1"]
+    assert replay.events[0].data == {"ok": 3}
