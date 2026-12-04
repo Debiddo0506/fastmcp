@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -695,3 +696,107 @@ def test_tool(x: int) -> int:
             "Multiply a number by two and return the product, as plain text "
             "[bold]with markup[/bold] inside."
         )
+
+    @pytest.mark.parametrize("report_format", ["fastmcp", "mcp"])
+    async def test_inspect_command_applies_deployment_args(
+        self, tmp_path, capsys, monkeypatch, report_format: str
+    ):
+        """inspect should pass deployment.args for module and factory entrypoints."""
+        server_file = tmp_path / "configured_server.py"
+        server_file.write_text(
+            """
+import argparse
+from fastmcp import FastMCP
+
+def build_server() -> FastMCP:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--configured-name", required=True)
+    args = parser.parse_args()
+    return FastMCP(args.configured_name)
+"""
+        )
+        config_file = tmp_path / "fastmcp.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "source": {"path": str(server_file), "entrypoint": "build_server"},
+                    "deployment": {"args": ["--configured-name", "Configured server"]},
+                }
+            )
+        )
+
+        outer_argv = ["fastmcp", "inspect", str(config_file), "--skip-env"]
+        monkeypatch.setattr("sys.argv", outer_argv[:])
+
+        command, bound, _ = app.parse_args(
+            [
+                "inspect",
+                str(config_file),
+                "--format",
+                report_format,
+                "--skip-env",
+            ]
+        )
+        await command(**bound.arguments)
+
+        data = json.loads(capsys.readouterr().out)
+        if report_format == "fastmcp":
+            assert data["server"]["name"] == "Configured server"
+        else:
+            assert "tools" in data
+        assert sys.argv == outer_argv
+
+    async def test_inspect_command_empty_deployment_args_clears_and_restores_argv(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Explicit empty deployment.args clears outer CLI args and restores on error."""
+        server_file = tmp_path / "argv_server.py"
+        server_file.write_text(
+            """
+import sys
+from fastmcp import FastMCP
+
+if len(sys.argv) != 1:
+    raise RuntimeError(f"unexpected argv: {sys.argv[1:]}")
+
+mcp = FastMCP("EmptyArgsServer")
+"""
+        )
+        config_file = tmp_path / "fastmcp.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "source": {"path": str(server_file)},
+                    "deployment": {"args": []},
+                }
+            )
+        )
+
+        outer_argv = ["fastmcp", "inspect", str(config_file), "--skip-env"]
+        monkeypatch.setattr("sys.argv", outer_argv[:])
+
+        command, bound, _ = app.parse_args(
+            ["inspect", str(config_file), "--format", "fastmcp", "--skip-env"]
+        )
+        await command(**bound.arguments)
+        data = json.loads(capsys.readouterr().out)
+        assert data["server"]["name"] == "EmptyArgsServer"
+        assert sys.argv == outer_argv
+
+        broken_file = tmp_path / "broken_server.py"
+        broken_file.write_text('raise RuntimeError("boom")\n')
+        broken_config = tmp_path / "broken.json"
+        broken_config.write_text(
+            json.dumps(
+                {
+                    "source": {"path": str(broken_file)},
+                    "deployment": {"args": ["--ignored"]},
+                }
+            )
+        )
+        command, bound, _ = app.parse_args(
+            ["inspect", str(broken_config), "--skip-env"]
+        )
+        with pytest.raises(SystemExit):
+            await command(**bound.arguments)
+        assert sys.argv == outer_argv
