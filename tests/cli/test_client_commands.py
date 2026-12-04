@@ -876,6 +876,40 @@ class TestListCommandCLI:
         captured = capsys.readouterr()
         assert "ask" in captured.out
 
+    async def test_list_displays_empty_and_mapping_schemas(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ):
+        server = FastMCP("schemas")
+
+        @server.tool
+        def counts() -> dict[str, int]:
+            return {"one": 1}
+
+        @server.tool
+        def ping() -> None:
+            return None
+
+        monkeypatch.setattr(
+            client_module, "resolve_server_spec", lambda *args, **kwargs: "fake"
+        )
+        monkeypatch.setattr(
+            client_module, "_build_client", lambda *args, **kwargs: Client(server)
+        )
+        monkeypatch.setattr(client_module.console, "_width", 240)
+
+        await list_command("fake://server", input_schema=True, output_schema=True)
+        out = capsys.readouterr().out
+        assert (
+            'Input: {"additionalProperties": false, "properties": {}, "type": "object"}'
+            in out
+            or ("Input:" in out and '"properties": {}' in out)
+        )
+        assert (
+            'Output: {"additionalProperties": {"type": "integer"}, "type": "object"}'
+            in out
+        )
+        assert out.count("Output:") == 1
+
 
 class TestCallCommandCLI:
     @pytest.mark.usefixtures("_patch_client")

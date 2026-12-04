@@ -565,8 +565,7 @@ def format_tool_signature(tool: mcp_types.Tool) -> str:
 
 def _print_schema(label: str, schema: dict[str, Any]) -> None:
     """Print a JSON schema with a label."""
-    properties = schema.get("properties", {})
-    if not properties:
+    if not schema:
         return
     console.print(f"    [dim]{label}: {json.dumps(schema)}[/dim]")
 
