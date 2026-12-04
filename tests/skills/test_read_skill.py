@@ -263,6 +263,39 @@ async def test_read_skill_rejects_manifest_paths_that_escape_the_skill():
     assert requested == []
 
 
+@pytest.mark.parametrize("conflicting", [False, True])
+async def test_read_skill_rejects_duplicate_resource_manifest_paths(conflicting: bool):
+    files = {"SKILL.md": MANUAL_SKILL_MD, "notes.txt": b"new"}
+    manifest = manifest_for(files)
+    duplicate = dict(manifest["files"][1])
+    if conflicting:
+        duplicate["size"] = 3
+        duplicate["hash"] = f"sha256:{hashlib.sha256(b'old').hexdigest()}"
+    manifest["files"].insert(0, duplicate)
+
+    server = FastMCP("Resource-only Skills")
+    requested: list[str] = []
+
+    @server.resource("skill://manual/_manifest", mime_type="application/json")
+    def _manifest() -> str:
+        return json.dumps(manifest)
+
+    @server.resource("skill://manual/SKILL.md")
+    def _skill_md() -> bytes:
+        requested.append("SKILL.md")
+        return files["SKILL.md"]
+
+    @server.resource("skill://manual/notes.txt")
+    def _notes() -> bytes:
+        requested.append("notes.txt")
+        return files["notes.txt"]
+
+    async with Client(server) as client:
+        with pytest.raises(ValueError, match="Duplicate skill file path"):
+            await client.read_skill("skill://manual/SKILL.md")
+    assert requested == []
+
+
 async def test_read_skill_requires_a_skill_that_matches_its_uri():
     files = {"SKILL.md": MANUAL_SKILL_MD}
     server = manifest_server(files, manifest_for(files))

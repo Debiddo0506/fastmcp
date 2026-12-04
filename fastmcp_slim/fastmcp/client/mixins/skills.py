@@ -387,20 +387,30 @@ class ClientSkillsMixin:
         try:
             text = (await self._read_skill_file(manifest_uri)).decode("utf-8")
             data = json.loads(text)
-            files = {
-                entry["path"]: SkillResource(
-                    uri=urlunsplit(
-                        parsed._replace(path=prefix + quote(entry["path"], safe="/"))
+            records = [
+                (
+                    entry["path"],
+                    SkillResource(
+                        uri=urlunsplit(
+                            parsed._replace(
+                                path=prefix + quote(entry["path"], safe="/")
+                            )
+                        ),
+                        digest=entry["hash"],
+                        size=entry["size"],
                     ),
-                    digest=entry["hash"],
-                    size=entry["size"],
                 )
                 for entry in data["files"]
-            }
+            ]
         except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(f"Invalid skill manifest at {manifest_uri}") from exc
-        if not files:
+        if not records:
             raise ValueError(f"Skill manifest at {manifest_uri} lists no files")
+        files: dict[str, SkillResource] = {}
+        for path, resource in records:
+            if path in files:
+                raise ValueError(f"Duplicate skill file path: {path!r}")
+            files[path] = resource
         return files
 
     async def _read_skill_file(self: Client, uri: str) -> bytes:
